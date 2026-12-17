@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -59,12 +59,17 @@
     .footer b { color:#cfe0f2; }
     .inline { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
     .small { font-size:0.8rem; color:var(--muted); }
+      #dlg { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.6); align-items:center; justify-content:center; z-index:50; padding:20px; }
+    #dlg .box { background:#141a22; border:1px solid #334357; border-radius:14px; padding:18px; max-width:420px; width:100%; }
+    #dlg .msg { white-space:pre-wrap; line-height:1.45; margin-bottom:14px; }
   </style>
 </head>
 <body>
+  <div id="dlg"><div class="box"><div class="msg" id="dlgMsg"></div>
+    <div class="row" style="justify-content:flex-end;"><button id="dlgNo">Cancel</button><button class="primary" id="dlgYes">OK</button></div></div></div>
   <div class="wrap">
     <h1>MT6897 DVFS Control</h1>
-    <div class="sub">Infinix X6873 / Dimensity 7300 (MT6897) &middot; KernelSU module &middot; author <b>mylove90</b></div>
+    <div class="sub">Infinix X6873 (MT6897) &middot; KernelSU module &middot; author <b>mylove90</b></div>
 
     <div class="tabs">
       <button class="tab active" data-tab="gpu">GPU (control)</button>
@@ -88,6 +93,13 @@
             <div class="k">OPP count</div><div class="v" id="vCount">-</div>
             <div class="k">max_drop / step</div><div class="v" id="vLimits">-</div>
             <div class="k">Changed OPPs</div><div class="v" id="vChanged">-</div>
+            <div class="k">Real regulator</div><div class="v" id="vReal">-</div>
+            <div class="k">Boot preset</div><div class="v" id="vBoot">-</div>
+          </div>
+          <div class="note" style="margin-top:8px;">
+            <b>How to verify the undervolt:</b> pin an OPP, put the GPU under load, and compare <b>Real regulator</b>
+            (PMIC read-back) with the table's <i>volt</i> for that OPP. Equal to the edited volt = the firmware uses your
+            edit. Equal to <i>stock</i> = the edit did not reach the hardware. Read-back is 0 while the GPU is powered off.
           </div>
           <div class="row" style="margin-top:12px;">
             <button class="primary" id="btnRefresh">Refresh</button>
@@ -131,6 +143,15 @@
           <div class="row" style="margin-top:10px;">
             <button class="primary" id="btnApplyOne">Apply to selected OPP</button>
             <button id="btnResetOne">Reset selected OPP</button>
+          </div>
+          <div class="row" style="margin-top:10px;">
+            <button id="btnPin">Pin GPU to selected OPP</button>
+            <button id="btnUnpin">Unpin (free run)</button>
+          </div>
+          <div class="row" style="margin-top:10px;">
+            <button class="primary" id="btnSavePreset">Save current table as boot preset</button>
+            <button id="btnBootOn">Boot preset ON</button>
+            <button class="danger" id="btnBootOff">Boot preset OFF</button>
           </div>
 
           <hr style="border:0;border-top:1px solid #233042;margin:14px 0;">
@@ -179,7 +200,7 @@
       <div class="card">
         <h2>CPU DVFS LUT (read-only)</h2>
         <div class="note" style="margin-top:0;margin-bottom:10px;">
-          This module currently exposes CPU LUT as <b>read-only</b> (from CSRAM). There is no CPU write endpoint yet.
+          The CPU LUT is read from CSRAM (read-only). Voltages in it are tracked by firmware: a couple of rows change by 1 PMIC step within seconds, so they are not a stable control point. There is no CPU write endpoint.
           CPU control may be possible to add experimentally, but it's riskier than GPU (LUT encoding/firmware-driven). GPU control is the supported path.
         </div>
         <div class="row" style="margin-bottom:10px;">
@@ -201,7 +222,7 @@
       </div>
     </div>
 
-    <div class="footer">mt6897_gpu_uv v0.2 &middot; author <b>mylove90</b> &middot; GPU write supported, CPU LUT read-only</div>
+    <div class="footer">mt6897_gpu_uv v0.3 &middot; author <b>mylove90</b> &middot; GPU write supported, CPU LUT read-only</div>
   </div>
 
 <script>
@@ -224,22 +245,39 @@ function log(msg) {
 }
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
-function exec(cmd) {
+let cbSeq = 0;
+// KernelSU WebUI API: ksu.exec(command, optionsJson, callbackFuncName)
+// callbackFuncName is the NAME of a global function, called as (errno, stdout, stderr).
+function exec(cmd, timeoutMs = 15000) {
   return new Promise((resolve) => {
-    const cb = (code, stdout, stderr) => {
-      if (typeof code === 'object' && code !== null) {
-        resolve({ errno: code.errno ?? code.code ?? 0, stdout: code.stdout ?? '', stderr: code.stderr ?? '' });
-        return;
-      }
-      resolve({ errno: code ?? 0, stdout: stdout ?? '', stderr: stderr ?? '' });
-    };
-    try {
-      if (typeof ksu !== 'undefined' && typeof ksu.exec === 'function') {
-        try { ksu.exec(cmd, JSON.stringify({}), cb); return; } catch (e) {}
-        try { ksu.exec(cmd, cb); return; } catch (e) {}
-      }
+    if (typeof ksu === 'undefined' || typeof ksu.exec !== 'function') {
       resolve({ errno: -1, stdout: '', stderr: 'KernelSU exec API not available' });
-    } catch (e) { resolve({ errno: -1, stdout: '', stderr: String(e) }); }
+      return;
+    }
+    const name = `__ksu_cb_${Date.now()}_${cbSeq++}`;
+    let done = false;
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { delete window[name]; } catch (e) { window[name] = undefined; }
+      resolve(r);
+    };
+    const timer = setTimeout(() => finish({ errno: -2, stdout: '', stderr: 'timeout waiting for ksu.exec' }), timeoutMs);
+    window[name] = (errno, stdout, stderr) => finish({ errno: Number(errno), stdout: stdout || '', stderr: stderr || '' });
+    try { ksu.exec(cmd, JSON.stringify({}), name); }
+    catch (e) { finish({ errno: -1, stdout: '', stderr: String(e) }); }
+  });
+}
+// In-page confirm dialog (window.confirm is not reliable inside the KernelSU WebView).
+function ask(msg) {
+  return new Promise((resolve) => {
+    const box = document.getElementById('dlg');
+    document.getElementById('dlgMsg').textContent = msg;
+    box.style.display = 'flex';
+    const done = (v) => { box.style.display = 'none'; resolve(v); };
+    document.getElementById('dlgYes').onclick = () => done(true);
+    document.getElementById('dlgNo').onclick = () => done(false);
   });
 }
 async function run(cmd) {
@@ -279,6 +317,9 @@ function render() {
   document.getElementById('vVolt').textContent = status.cur_volt ? (status.cur_volt + ' (mV*100)') : '-';
   document.getElementById('vCount').textContent = status.opp_num ?? '-';
   document.getElementById('vLimits').textContent = (status.max_drop && status.pmic_step) ? (status.max_drop + ' / ' + status.pmic_step + ' (31.25 mV / 6.25 mV)') : '-';
+  document.getElementById('vReal').textContent = status.regu == null ? '-' :
+    (status.regu === '0' ? '0 (GPU powered off, run a load)' : status.regu + ' (mV*100), power count ' + status.power);
+  document.getElementById('vBoot').textContent = status.boot || '-';
   const changed = table.filter(r => r.volt !== r.stock);
   document.getElementById('vChanged').textContent = loaded ? (changed.length + (changed.length ? (' [' + changed.map(r=>r.idx).join(',') + ']') : '')) : '-';
 
@@ -307,6 +348,11 @@ async function refresh() {
   if (s.stdout.indexOf('__NO__') !== -1) { status = {}; table = []; render(); log('mt6897_oc not loaded (/proc/mt6897_oc missing).'); return; }
   status = parseStatus(s.stdout);
   table = parseTable(t.stdout);
+  const g = await run(`grep -E "GPU   OPP|REALOPP|PowerCount" /proc/gpufreqv2/gpufreq_status 2>/dev/null || echo __NO__`);
+  const rv = g.stdout.match(/ReguVolt:\s*(\d+)/), pc = g.stdout.match(/PowerCount:\s*(\d+)/);
+  status.regu = rv ? rv[1] : null; status.power = pc ? pc[1] : null;
+  const b = await run(`[ -f ${MODDIR}/uv_disabled ] && echo OFF || echo ON`);
+  status.boot = b.stdout.trim();
   render();
   const changed = table.filter(r => r.volt !== r.stock).length;
   log(`Refreshed. opps=${table.length} changed=${changed} cur=${status.cur_oppidx}@${status.cur_freq}kHz`);
@@ -316,7 +362,7 @@ async function applySafePreset() {
   if (status.allow_write !== '1') { log('Refusing: allow_write is not 1.'); return; }
   const targets = safePresetTargets();
   if (!targets.length) { log('No table loaded.'); return; }
-  if (!confirm(`Apply -1 step (-625 = 6.25 mV) to ALL ${targets.length} GPU OPPs?`)) return;
+  if (!(await ask(`Apply -1 step (-625 = 6.25 mV) to ALL ${targets.length} GPU OPPs?`))) return;
   let ok=0, fail=0;
   for (const p of targets) {
     const r = await run(`echo ${p.idx} ${p.volt} > ${PROC}/gpu_volt`);
@@ -325,7 +371,7 @@ async function applySafePreset() {
   await refresh();
   log(`Preset applied: ${ok} ok, ${fail} failed.`);
 }
-async function resetAll() { if (!confirm('Reset all GPU voltages to stock?')) return; await run(`echo reset > ${PROC}/gpu_volt`); await refresh(); }
+async function resetAll() { if (!(await ask('Reset all GPU voltages to stock?'))) return; await run(`echo reset > ${PROC}/gpu_volt`); await refresh(); }
 async function applyOne() {
   if (status.allow_write !== '1') { log('Refusing: allow_write is not 1.'); return; }
   const idx = parseInt(document.getElementById('oppSel').value, 10);
@@ -334,7 +380,7 @@ async function applyOne() {
   if (!row) { log('No OPP selected.'); return; }
   const target = row.stock - drop;
   if (drop > 3125 || target < 0) { log('Invalid drop.'); return; }
-  if (!confirm(`Apply OPP ${idx} (${row.freq} kHz): stock ${row.stock} -> ${target} (drop ${drop})?`)) return;
+  if (!(await ask(`Apply OPP ${idx} (${row.freq} kHz): stock ${row.stock} -> ${target} (drop ${drop})?`))) return;
   await run(`echo ${idx} ${target} > ${PROC}/gpu_volt`);
   await refresh();
 }
@@ -342,10 +388,28 @@ async function resetOne() {
   const idx = parseInt(document.getElementById('oppSel').value, 10);
   const row = table.find(r => r.idx === idx);
   if (!row) { log('No OPP selected.'); return; }
-  if (!confirm(`Reset OPP ${idx} (${row.freq} kHz) to stock ${row.stock}?`)) return;
+  if (!(await ask(`Reset OPP ${idx} (${row.freq} kHz) to stock ${row.stock}?`))) return;
   await run(`echo ${idx} ${row.stock} > ${PROC}/gpu_volt`);
   await refresh();
 }
+async function pinOpp() {
+  const idx = parseInt(document.getElementById('oppSel').value, 10);
+  if (Number.isNaN(idx)) { log('No OPP selected.'); return; }
+  await run(`echo ${idx} > /proc/gpufreqv2/fix_target_opp_index`);
+  await refresh();
+}
+async function unpinOpp() { await run('echo -1 > /proc/gpufreqv2/fix_target_opp_index'); await refresh(); }
+async function savePreset() {
+  const changed = table.filter(r => r.volt !== r.stock);
+  if (!changed.length) { log('Nothing changed; boot preset would be empty. Apply something first.'); return; }
+  if (!(await ask(`Save ${changed.length} changed OPP(s) as the boot preset?\nThey will be applied automatically at every boot.`))) return;
+  const lines = changed.map(r => `${r.idx} ${r.volt}`).join('\\n');
+  await run(`printf '${lines}\\n' > ${MODDIR}/preset.txt && rm -f ${MODDIR}/uv_disabled`);
+  log('Saved ' + changed.length + ' OPP(s) to preset.txt');
+  await refresh();
+}
+async function bootOn() { await run(`rm -f ${MODDIR}/uv_disabled`); await refresh(); }
+async function bootOff() { await run(`touch ${MODDIR}/uv_disabled`); await refresh(); }
 async function applyRange() {
   if (status.allow_write !== '1') { log('Refusing: allow_write is not 1.'); return; }
   const start = parseInt(document.getElementById('rangeStart').value, 10);
@@ -357,7 +421,7 @@ async function applyRange() {
   const lo = Math.min(start,end), hi = Math.max(start,end);
   const targets = table.filter(r => r.idx >= lo && r.idx <= hi && ((r.idx - lo) % every === 0));
   if (!targets.length) { log('No OPPs in range.'); return; }
-  if (!confirm(`Apply -${drop} to ${targets.length} OPP(s) in [${lo}..${hi}] every ${every}?`)) return;
+  if (!(await ask(`Apply -${drop} to ${targets.length} OPP(s) in [${lo}..${hi}] every ${every}?`))) return;
   for (const row of targets) {
     const target = row.stock - drop;
     const r = await run(`echo ${row.idx} ${target} > ${PROC}/gpu_volt`);
@@ -372,7 +436,7 @@ async function resetRange() {
   const lo = Math.min(start,end), hi = Math.max(start,end);
   const targets = table.filter(r => r.idx >= lo && r.idx <= hi && ((r.idx - lo) % every === 0));
   if (!targets.length) { log('No OPPs in range.'); return; }
-  if (!confirm(`Reset ${targets.length} OPP(s) in [${lo}..${hi}] every ${every} to stock?`)) return;
+  if (!(await ask(`Reset ${targets.length} OPP(s) in [${lo}..${hi}] every ${every} to stock?`))) return;
   for (const row of targets) { await run(`echo ${row.idx} ${row.stock} > ${PROC}/gpu_volt`); }
   await refresh();
 }
@@ -391,8 +455,12 @@ function renderCpuLut(text) {
   }
   if (!groups.length) { container.innerHTML = '<div class="log">' + esc(text) + '</div>'; return; }
   container.innerHTML = groups.map(g => {
-    const rows = g.rows.map(r => `<tr><td>[${String(r.idx).padStart(2,'0')}]</td><td>${r.freq}</td><td>${r.power}</td><td style="color:#93a4b8">${esc(r.raw)}</td></tr>`).join('');
-    return `<div style="margin-bottom:12px;"><div style="margin-bottom:6px;color:#dce8f5;font-weight:600;">${esc(g.name)}</div><div class="small" style="margin-bottom:6px;">${esc(g.meta)}</div><div class="table-wrap" style="max-height:260px;"><table><thead><tr><th>idx</th><th>freq (MHz)</th><th>em_power</th><th>raw</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+    // LUT row layout (decoded from your CSRAM dump): [31:29] posdiv (log2), [28:12] volt (mV*100), [11:0] freq MHz
+    const rows = g.rows.filter(r => r.freq > 0).map(r => {
+      const n = Number(r.raw) >>> 0, volt = (n >>> 12) & 0x1ffff, pd = n >>> 29;
+      return `<tr><td>[${String(r.idx).padStart(2,'0')}]</td><td>${r.freq}</td><td>${volt}</td><td>${pd}</td><td>${r.power}</td><td style="color:#93a4b8">${esc(r.raw)}</td></tr>`;
+    }).join('');
+    return `<div style="margin-bottom:12px;"><div style="margin-bottom:6px;color:#dce8f5;font-weight:600;">${esc(g.name)}</div><div class="small" style="margin-bottom:6px;">${esc(g.meta)}</div><div class="table-wrap" style="max-height:260px;"><table><thead><tr><th>idx</th><th>freq (MHz)</th><th>volt (mV*100)</th><th>posdiv</th><th>em_power</th><th>raw</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
   }).join('');
 }
 async function refreshCpu() {
@@ -435,6 +503,11 @@ document.getElementById('btnPreset').addEventListener('click', applySafePreset);
 document.getElementById('btnReset').addEventListener('click', resetAll);
 document.getElementById('btnApplyOne').addEventListener('click', applyOne);
 document.getElementById('btnResetOne').addEventListener('click', resetOne);
+document.getElementById('btnPin').addEventListener('click', pinOpp);
+document.getElementById('btnUnpin').addEventListener('click', unpinOpp);
+document.getElementById('btnSavePreset').addEventListener('click', savePreset);
+document.getElementById('btnBootOn').addEventListener('click', bootOn);
+document.getElementById('btnBootOff').addEventListener('click', bootOff);
 document.getElementById('btnApplyRange').addEventListener('click', applyRange);
 document.getElementById('btnResetRange').addEventListener('click', resetRange);
 document.getElementById('btnRefreshCpu').addEventListener('click', refreshCpu);
@@ -453,5 +526,3 @@ document.getElementById('refreshMs').addEventListener('change', () => { const cb
 </script>
 </body>
 </html>
-
-

@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # KernelSU module service: load mt6897_oc.ko and apply a SAFE GPU undervolt.
-# Conservative defaults: -1 PMIC step (625 = 6.25 mV) on a few mid OPPs only.
-# NO top-bin changes. NO max_drop changes. Revert = disable/remove module + reboot.
+# Default: -1 PMIC step (625 = 6.25 mV) on ALL GPU OPPs.
+# No frequency changes. Revert = disable/remove module + reboot.
 
 MODDIR="${0%/*}"
 LOG="$MODDIR/service.log"
@@ -37,19 +37,32 @@ fi
 
 log "before: $(cat $PROC/gpu_status 2>/dev/null | tr '\n' ' ')"
 
-# SAFE preset (conservative, mid-range only, -1 step = 625 = 6.25 mV):
-#   OPP 28  948000 kHz  68125 -> 67500
-#   OPP 32  884000 kHz  66250 -> 65625
-#   OPP 36  820000 kHz  64375 -> 63750
-#   OPP 40  740000 kHz  61875 -> 61250
-# Do NOT touch OPP 0-15 (high bins) on first test.
-for pair in "28 67500" "32 65625" "36 63750" "40 61250"; do
-  echo "$pair" > "$PROC/gpu_volt" 2>>"$LOG"
-  r=$?
-  log "set $pair -> rc=$r"
+# Apply -1 PMIC step (625 = 6.25 mV) to ALL GPU OPPs.
+# Stock values are read from gpu_table so this adapts to the running table.
+STEP=625
+idx=0
+applied=0
+failed=0
+while [ $idx -lt 128 ]; do
+  line=$(grep "^\[$(printf '%02d' $idx)\]" "$PROC/gpu_table" 2>/dev/null)
+  [ -z "$line" ] && break
+  stock=$(echo "$line" | sed -n 's/.*stock_volt=\([0-9][0-9]*\).*/\1/p')
+  if [ -n "$stock" ]; then
+    target=$((stock - STEP))
+    echo "$idx $target" > "$PROC/gpu_volt" 2>>"$LOG"
+    rc=$?
+    if [ $rc -eq 0 ]; then
+      applied=$((applied + 1))
+    else
+      failed=$((failed + 1))
+      log "FAIL opp=$idx stock=$stock target=$target rc=$rc"
+    fi
+  fi
+  idx=$((idx + 1))
 done
 
+log "applied=$applied failed=$failed step=-$STEP"
 log "after:  $(cat $PROC/gpu_status 2>/dev/null | tr '\n' ' ')"
-log "table sample:"
-sed -n '27,42p' "$PROC/gpu_table" >> "$LOG" 2>&1
+log "changed opps:"
+grep -v 'volt=\([0-9]*\) .* stock_volt=\1$' "$PROC/gpu_table" >> "$LOG" 2>&1
 log "done"

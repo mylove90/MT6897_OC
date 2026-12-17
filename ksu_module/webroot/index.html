@@ -104,7 +104,7 @@
             <span class="small">use while testing a pinned OPP</span>
           </div>
           <div class="note">
-            <span class="warn">Safe preset</span> (boot default): -1 step (625 = 6.25 mV) on OPPs 28/32/36/40 only. RAM-only; revert = reset / reboot / disable module.
+            <span class="warn">Boot preset</span>: -1 PMIC step (625 = 6.25 mV) on <b>all GPU OPPs</b>. RAM-only; revert = reset / reboot / disable module.
           </div>
           <div class="log" id="log">Ready.</div>
         </div>
@@ -201,13 +201,17 @@
       </div>
     </div>
 
-    <div class="footer">mt6897_gpu_uv &middot; author <b>mylove90</b> &middot; GPU write supported, CPU LUT read-only</div>
+    <div class="footer">mt6897_gpu_uv v0.2 &middot; author <b>mylove90</b> &middot; GPU write supported, CPU LUT read-only</div>
   </div>
 
 <script>
 const PROC = '/proc/mt6897_oc';
 const MODDIR = '/data/adb/modules/mt6897_gpu_uv';
-const SAFE_PRESET = [ { idx: 28, volt: 67500 }, { idx: 32, volt: 65625 }, { idx: 36, volt: 63750 }, { idx: 40, volt: 61250 } ];
+const STEP = 625;
+function safePresetTargets() {
+  // -1 PMIC step on ALL OPPs (whole table), capped by max_drop/step rules of the module.
+  return table.map(r => ({ idx: r.idx, volt: r.stock - STEP })).filter(p => p.volt > 0);
+}
 
 let table = [];
 let status = {};
@@ -310,9 +314,16 @@ async function refresh() {
 
 async function applySafePreset() {
   if (status.allow_write !== '1') { log('Refusing: allow_write is not 1.'); return; }
-  if (!confirm('Apply safe preset? (-1 step on OPPs 28,32,36,40 only).')) return;
-  for (const p of SAFE_PRESET) { const r = await run(`echo ${p.idx} ${p.volt} > ${PROC}/gpu_volt`); if (r.errno !== 0) log(`FAILED OPP ${p.idx}`); }
+  const targets = safePresetTargets();
+  if (!targets.length) { log('No table loaded.'); return; }
+  if (!confirm(`Apply -1 step (-625 = 6.25 mV) to ALL ${targets.length} GPU OPPs?`)) return;
+  let ok=0, fail=0;
+  for (const p of targets) {
+    const r = await run(`echo ${p.idx} ${p.volt} > ${PROC}/gpu_volt`);
+    if (r.errno !== 0) { fail++; log(`FAILED OPP ${p.idx}`); } else { ok++; }
+  }
   await refresh();
+  log(`Preset applied: ${ok} ok, ${fail} failed.`);
 }
 async function resetAll() { if (!confirm('Reset all GPU voltages to stock?')) return; await run(`echo reset > ${PROC}/gpu_volt`); await refresh(); }
 async function applyOne() {
@@ -442,3 +453,5 @@ document.getElementById('refreshMs').addEventListener('change', () => { const cb
 </script>
 </body>
 </html>
+
+

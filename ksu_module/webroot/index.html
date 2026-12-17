@@ -1,0 +1,444 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>MT6897 DVFS Control</title>
+  <style>
+    :root {
+      --bg: #0b0f14; --card: #141a22; --card2: #10161d; --line: #243041;
+      --text: #e7eef7; --muted: #9aa8b7; --accent: #7dd3a7; --accent2: #5ab8ff;
+      --warn: #ffcc66; --danger: #ff7b7b; --ok: #7dd3a7;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin:0; background:linear-gradient(180deg,#0b0f14,#0a1218 40%,#0b0f14); color:var(--text); font-family:var(--sans); padding:16px; padding-bottom:28px; }
+    .wrap { max-width: 1080px; margin: 0 auto; }
+    h1 { margin:0; font-size:1.35rem; }
+    .sub { color:var(--muted); margin-top:6px; font-size:0.92rem; line-height:1.4; }
+    .sub b { color:#cfe0f2; }
+    .tabs { display:flex; gap:8px; margin-top:14px; flex-wrap:wrap; }
+    .tab { background:#121923; border:1px solid #2a3a4d; color:#c9d7e6; padding:9px 14px; border-radius:10px; cursor:pointer; font:inherit; font-size:0.9rem; }
+    .tab.active { background:#173126; border-color:#2f7a58; color:#d9ffee; }
+    .panel { display:none; margin-top:12px; }
+    .panel.active { display:block; }
+    .grid { display:grid; grid-template-columns:1fr; gap:12px; }
+    @media (min-width: 900px) { .grid { grid-template-columns: 1.05fr 0.95fr; } }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; box-shadow:0 6px 24px rgba(0,0,0,0.22); }
+    .card h2 { margin:0 0 10px 0; font-size:1rem; color:#dce8f5; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    button { background:#1a2431; color:var(--text); border:1px solid #334357; padding:9px 12px; border-radius:10px; font:inherit; font-size:0.9rem; cursor:pointer; }
+    button:hover { border-color:#4a6685; }
+    button.primary { background:#153628; border-color:#2f7a58; color:#d9ffee; }
+    button.warn { background:#3a2a10; border-color:#8a6530; color:#ffe8bf; }
+    button.danger { background:#3a1717; border-color:#8a3a3a; color:#ffd7d7; }
+    button:disabled { opacity:0.55; cursor:default; }
+    .pill { display:inline-block; padding:4px 9px; border-radius:999px; font-size:0.78rem; border:1px solid #34465c; color:#cfe0f2; background:#111924; }
+    .pill.ok { color:#c9f5df; border-color:#2f7a58; background:#10261d; }
+    .pill.bad { color:#ffd0d0; border-color:#7a3a3a; background:#261212; }
+    .pill.warn { color:#ffe7b8; border-color:#7a6530; background:#261d10; }
+    .kv { display:grid; grid-template-columns: 150px 1fr; gap:6px 10px; font-size:0.92rem; }
+    .k { color:var(--muted); }
+    .v { color:var(--text); font-family:var(--mono); word-break:break-word; }
+    .note { color:var(--muted); font-size:0.84rem; line-height:1.45; margin-top:10px; }
+    .note .warn { color:var(--warn); }
+    .log { margin-top:10px; background:#0a1016; border:1px solid #1f2b38; border-radius:10px; padding:10px; font-family:var(--mono); font-size:0.78rem; line-height:1.45; white-space:pre-wrap; color:#c9d7e6; max-height:220px; overflow:auto; }
+    .table-wrap { overflow:auto; max-height:440px; border:1px solid #1f2b38; border-radius:10px; }
+    table { width:100%; border-collapse:collapse; font-family:var(--mono); font-size:0.78rem; }
+    th, td { padding:7px 8px; border-bottom:1px solid #1a2430; text-align:right; white-space:nowrap; }
+    th { position:sticky; top:0; background:#121a23; color:#b9cadb; z-index:1; }
+    th:first-child, td:first-child { text-align:left; }
+    tr.changed td { color:#ffe3a3; background:#211b0e; }
+    tr.cur td { outline:1px solid #2f7a58; background:#10241b; }
+    .controls { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
+    @media (max-width: 620px) { .controls { grid-template-columns:1fr; } .kv { grid-template-columns:120px 1fr; } }
+    label { font-size:0.84rem; color:var(--muted); display:block; margin-bottom:4px; }
+    select, input[type="number"], input[type="text"] { width:100%; background:#0f1620; color:var(--text); border:1px solid #314257; border-radius:9px; padding:9px 10px; font:inherit; font-size:0.9rem; }
+    .footer { margin-top:14px; color:var(--muted); font-size:0.8rem; text-align:center; }
+    .footer b { color:#cfe0f2; }
+    .inline { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    .small { font-size:0.8rem; color:var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>MT6897 DVFS Control</h1>
+    <div class="sub">Infinix X6873 / Dimensity 7300 (MT6897) &middot; KernelSU module &middot; author <b>mylove90</b></div>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="gpu">GPU (control)</button>
+      <button class="tab" data-tab="cpu">CPU LUT (read-only)</button>
+      <button class="tab" data-tab="log">Log / Service</button>
+    </div>
+
+    <div class="panel active" id="panel-gpu">
+      <div class="grid">
+        <div class="card">
+          <h2>GPU status</h2>
+          <div class="row" style="margin-bottom:10px;">
+            <span id="pillLoaded" class="pill">checking...</span>
+            <span id="pillWrite" class="pill">-</span>
+            <span id="pillApi" class="pill">api: ?</span>
+          </div>
+          <div class="kv">
+            <div class="k">Current OPP</div><div class="v" id="vOpp">-</div>
+            <div class="k">Current freq</div><div class="v" id="vFreq">-</div>
+            <div class="k">Current volt</div><div class="v" id="vVolt">-</div>
+            <div class="k">OPP count</div><div class="v" id="vCount">-</div>
+            <div class="k">max_drop / step</div><div class="v" id="vLimits">-</div>
+            <div class="k">Changed OPPs</div><div class="v" id="vChanged">-</div>
+          </div>
+          <div class="row" style="margin-top:12px;">
+            <button class="primary" id="btnRefresh">Refresh</button>
+            <button class="warn" id="btnPreset">Apply safe preset</button>
+            <button class="danger" id="btnReset">Reset all to stock</button>
+          </div>
+          <div class="row" style="margin-top:10px;">
+            <label class="inline small"><input type="checkbox" id="autoRefresh"> Auto-refresh</label>
+            <select id="refreshMs" style="width:auto;padding:6px 8px;font-size:0.82rem;">
+              <option value="1000">1s</option>
+              <option value="2000" selected>2s</option>
+              <option value="5000">5s</option>
+            </select>
+            <span class="small">use while testing a pinned OPP</span>
+          </div>
+          <div class="note">
+            <span class="warn">Safe preset</span> (boot default): -1 step (625 = 6.25 mV) on OPPs 28/32/36/40 only. RAM-only; revert = reset / reboot / disable module.
+          </div>
+          <div class="log" id="log">Ready.</div>
+        </div>
+
+        <div class="card">
+          <h2>Manual control</h2>
+          <div class="controls">
+            <div>
+              <label for="oppSel">OPP (freq / stock / now)</label>
+              <select id="oppSel"></select>
+            </div>
+            <div>
+              <label for="stepSel">Drop (PMIC steps of 625)</label>
+              <select id="stepSel">
+                <option value="0">0 (stock)</option>
+                <option value="625" selected>-1 step (-6.25 mV)</option>
+                <option value="1250">-2 steps (-12.5 mV)</option>
+                <option value="1875">-3 steps (-18.75 mV)</option>
+                <option value="2500">-4 steps (-25.0 mV)</option>
+                <option value="3125">-5 steps (-31.25 mV, max)</option>
+              </select>
+            </div>
+          </div>
+          <div class="row" style="margin-top:10px;">
+            <button class="primary" id="btnApplyOne">Apply to selected OPP</button>
+            <button id="btnResetOne">Reset selected OPP</button>
+          </div>
+
+          <hr style="border:0;border-top:1px solid #233042;margin:14px 0;">
+          <h2 style="margin-bottom:8px;">Range apply (GPU only)</h2>
+          <div class="controls">
+            <div>
+              <label for="rangeStart">Start OPP index</label>
+              <input type="number" id="rangeStart" min="0" max="64" value="28">
+            </div>
+            <div>
+              <label for="rangeEnd">End OPP index</label>
+              <input type="number" id="rangeEnd" min="0" max="64" value="40">
+            </div>
+          </div>
+          <div class="controls">
+            <div>
+              <label for="rangeDrop">Drop per OPP (mV*100, multiple of 625)</label>
+              <input type="number" id="rangeDrop" min="0" max="3125" step="625" value="625">
+            </div>
+            <div>
+              <label for="rangeSkip">Apply every Nth OPP (1 = every)</label>
+              <input type="number" id="rangeSkip" min="1" max="16" step="1" value="4">
+            </div>
+          </div>
+          <div class="row" style="margin-top:10px;">
+            <button class="warn" id="btnApplyRange">Apply drop to range</button>
+            <button id="btnResetRange">Reset range to stock</button>
+          </div>
+          <div class="note">Range writes are capped by the module (<span style="font-family:var(--mono)">max_drop=3125</span>, step 625, lower-only). Use small ranges/steps; avoid top bins (low OPP numbers) unless you have tested.</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px;">
+        <h2>GPU OPP table</h2>
+        <div class="note" style="margin-top:0;margin-bottom:10px;">Changed OPPs highlighted. <span style="color:#9fe3bf">*</span> = current OPP index. Tip: pin GPU to a target OPP and enable auto-refresh to confirm live <span style="font-family:var(--mono)">cur_volt</span>.</div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>OPP</th><th>freq (kHz)</th><th>volt</th><th>stock</th><th>delta</th><th>vsram</th><th>margin</th><th>power</th></tr></thead>
+            <tbody id="tbody"><tr><td colspan="8" style="text-align:left;color:#9aa8b7;padding:14px;">No data yet. Tap Refresh.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" id="panel-cpu">
+      <div class="card">
+        <h2>CPU DVFS LUT (read-only)</h2>
+        <div class="note" style="margin-top:0;margin-bottom:10px;">
+          This module currently exposes CPU LUT as <b>read-only</b> (from CSRAM). There is no CPU write endpoint yet.
+          CPU control may be possible to add experimentally, but it's riskier than GPU (LUT encoding/firmware-driven). GPU control is the supported path.
+        </div>
+        <div class="row" style="margin-bottom:10px;">
+          <button class="primary" id="btnRefreshCpu">Refresh CPU LUT</button>
+        </div>
+        <div id="cpuTables" class="small">No data yet.</div>
+      </div>
+    </div>
+
+    <div class="panel" id="panel-log">
+      <div class="card">
+        <h2>Service / module log</h2>
+        <div class="row" style="margin-bottom:10px;">
+          <button class="primary" id="btnRefreshLog">Refresh log</button>
+          <button id="btnClearLogView">Clear view</button>
+        </div>
+        <div class="note" style="margin-top:0;margin-bottom:10px;">Reads <span style="font-family:var(--mono)">/data/adb/modules/mt6897_gpu_uv/service.log</span> (if present).</div>
+        <div class="log" id="serviceLog" style="max-height:520px;">No log loaded.</div>
+      </div>
+    </div>
+
+    <div class="footer">mt6897_gpu_uv &middot; author <b>mylove90</b> &middot; GPU write supported, CPU LUT read-only</div>
+  </div>
+
+<script>
+const PROC = '/proc/mt6897_oc';
+const MODDIR = '/data/adb/modules/mt6897_gpu_uv';
+const SAFE_PRESET = [ { idx: 28, volt: 67500 }, { idx: 32, volt: 65625 }, { idx: 36, volt: 63750 }, { idx: 40, volt: 61250 } ];
+
+let table = [];
+let status = {};
+let autoTimer = null;
+
+function log(msg) {
+  const el = document.getElementById('log');
+  const t = new Date().toLocaleTimeString();
+  el.textContent = `[${t}] ${msg}\n` + el.textContent.split('\n').slice(0, 120).join('\n');
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function exec(cmd) {
+  return new Promise((resolve) => {
+    const cb = (code, stdout, stderr) => {
+      if (typeof code === 'object' && code !== null) {
+        resolve({ errno: code.errno ?? code.code ?? 0, stdout: code.stdout ?? '', stderr: code.stderr ?? '' });
+        return;
+      }
+      resolve({ errno: code ?? 0, stdout: stdout ?? '', stderr: stderr ?? '' });
+    };
+    try {
+      if (typeof ksu !== 'undefined' && typeof ksu.exec === 'function') {
+        try { ksu.exec(cmd, JSON.stringify({}), cb); return; } catch (e) {}
+        try { ksu.exec(cmd, cb); return; } catch (e) {}
+      }
+      resolve({ errno: -1, stdout: '', stderr: 'KernelSU exec API not available' });
+    } catch (e) { resolve({ errno: -1, stdout: '', stderr: String(e) }); }
+  });
+}
+async function run(cmd) {
+  log('$ ' + cmd);
+  const r = await exec(cmd);
+  if (r.errno !== 0 && r.stderr) log('err(' + r.errno + '): ' + String(r.stderr).trim());
+  return r;
+}
+
+function parseStatus(txt) {
+  const s = {}; const m = (re) => { const x = txt.match(re); return x ? x[1] : null; };
+  s.opp_num = m(/opp_num=(\d+)/); s.cur_oppidx = m(/cur_oppidx=(-?\d+)/); s.cur_freq = m(/cur_freq=(\d+)/);
+  s.cur_volt = m(/cur_volt=(\d+)/); s.allow_write = m(/allow_write=(\d+)/); s.max_drop = m(/max_drop=(\d+)/); s.pmic_step = m(/pmic_step=(\d+)/);
+  return s;
+}
+function parseTable(txt) {
+  const rows = [];
+  txt.split(/\r?\n/).forEach(line => {
+    const m = line.match(/^\[(\d+)\]\s+freq=(\d+)\s+volt=(\d+)\s+vsram=(\d+)\s+posdiv=(\d+)\s+margin=(\d+)\s+power=(\d+)\s+stock_volt=(\d+)/);
+    if (m) rows.push({ idx:+m[1], freq:+m[2], volt:+m[3], vsram:+m[4], posdiv:+m[5], margin:+m[6], power:+m[7], stock:+m[8] });
+  });
+  return rows;
+}
+
+function render() {
+  const loaded = status.opp_num != null;
+  const pillLoaded = document.getElementById('pillLoaded');
+  pillLoaded.textContent = loaded ? 'module loaded' : 'module not loaded';
+  pillLoaded.className = 'pill ' + (loaded ? 'ok' : 'bad');
+  const aw = status.allow_write === '1';
+  const pillWrite = document.getElementById('pillWrite');
+  pillWrite.textContent = loaded ? (aw ? 'allow_write=1' : 'allow_write=0 (read-only)') : 'allow_write=-';
+  pillWrite.className = 'pill ' + (loaded ? (aw ? 'warn' : 'ok') : '');
+
+  document.getElementById('vOpp').textContent = status.cur_oppidx ?? '-';
+  document.getElementById('vFreq').textContent = status.cur_freq ? (status.cur_freq + ' kHz') : '-';
+  document.getElementById('vVolt').textContent = status.cur_volt ? (status.cur_volt + ' (mV*100)') : '-';
+  document.getElementById('vCount').textContent = status.opp_num ?? '-';
+  document.getElementById('vLimits').textContent = (status.max_drop && status.pmic_step) ? (status.max_drop + ' / ' + status.pmic_step + ' (31.25 mV / 6.25 mV)') : '-';
+  const changed = table.filter(r => r.volt !== r.stock);
+  document.getElementById('vChanged').textContent = loaded ? (changed.length + (changed.length ? (' [' + changed.map(r=>r.idx).join(',') + ']') : '')) : '-';
+
+  const tbody = document.getElementById('tbody');
+  if (!table.length) {
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:left;color:#9aa8b7;padding:14px;">No table data.</td></tr>';
+  } else {
+    const cur = String(status.cur_oppidx);
+    tbody.innerHTML = table.map(r => {
+      const isChanged = r.volt !== r.stock; const isCur = String(r.idx) === cur; const delta = r.volt - r.stock;
+      const cls = (isChanged ? 'changed ' : '') + (isCur ? 'cur' : '');
+      return `<tr class="${cls}"><td>[${String(r.idx).padStart(2,'0')}]${isCur ? ' *' : ''}</td><td>${r.freq}</td><td>${r.volt}</td><td>${r.stock}</td><td>${delta===0?'0':delta}</td><td>${r.vsram}</td><td>${r.margin}</td><td>${r.power}</td></tr>`;
+    }).join('');
+  }
+
+  const sel = document.getElementById('oppSel');
+  const prev = sel.value;
+  sel.innerHTML = table.map(r => `<option value="${r.idx}">${esc(`OPP ${r.idx} | ${r.freq} kHz | stock ${r.stock} | now ${r.volt}`)}</option>`).join('');
+  if (prev && table.some(r => String(r.idx) === prev)) sel.value = prev;
+  else if (table.some(r => r.idx === 28)) sel.value = '28';
+}
+
+async function refresh() {
+  const s = await run(`cat ${PROC}/gpu_status 2>/dev/null || echo __NO__`);
+  const t = await run(`cat ${PROC}/gpu_table 2>/dev/null || echo __NO__`);
+  if (s.stdout.indexOf('__NO__') !== -1) { status = {}; table = []; render(); log('mt6897_oc not loaded (/proc/mt6897_oc missing).'); return; }
+  status = parseStatus(s.stdout);
+  table = parseTable(t.stdout);
+  render();
+  const changed = table.filter(r => r.volt !== r.stock).length;
+  log(`Refreshed. opps=${table.length} changed=${changed} cur=${status.cur_oppidx}@${status.cur_freq}kHz`);
+}
+
+async function applySafePreset() {
+  if (status.allow_write !== '1') { log('Refusing: allow_write is not 1.'); return; }
+  if (!confirm('Apply safe preset? (-1 step on OPPs 28,32,36,40 only).')) return;
+  for (const p of SAFE_PRESET) { const r = await run(`echo ${p.idx} ${p.volt} > ${PROC}/gpu_volt`); if (r.errno !== 0) log(`FAILED OPP ${p.idx}`); }
+  await refresh();
+}
+async function resetAll() { if (!confirm('Reset all GPU voltages to stock?')) return; await run(`echo reset > ${PROC}/gpu_volt`); await refresh(); }
+async function applyOne() {
+  if (status.allow_write !== '1') { log('Refusing: allow_write is not 1.'); return; }
+  const idx = parseInt(document.getElementById('oppSel').value, 10);
+  const drop = parseInt(document.getElementById('stepSel').value, 10);
+  const row = table.find(r => r.idx === idx);
+  if (!row) { log('No OPP selected.'); return; }
+  const target = row.stock - drop;
+  if (drop > 3125 || target < 0) { log('Invalid drop.'); return; }
+  if (!confirm(`Apply OPP ${idx} (${row.freq} kHz): stock ${row.stock} -> ${target} (drop ${drop})?`)) return;
+  await run(`echo ${idx} ${target} > ${PROC}/gpu_volt`);
+  await refresh();
+}
+async function resetOne() {
+  const idx = parseInt(document.getElementById('oppSel').value, 10);
+  const row = table.find(r => r.idx === idx);
+  if (!row) { log('No OPP selected.'); return; }
+  if (!confirm(`Reset OPP ${idx} (${row.freq} kHz) to stock ${row.stock}?`)) return;
+  await run(`echo ${idx} ${row.stock} > ${PROC}/gpu_volt`);
+  await refresh();
+}
+async function applyRange() {
+  if (status.allow_write !== '1') { log('Refusing: allow_write is not 1.'); return; }
+  const start = parseInt(document.getElementById('rangeStart').value, 10);
+  const end = parseInt(document.getElementById('rangeEnd').value, 10);
+  const drop = parseInt(document.getElementById('rangeDrop').value, 10);
+  const every = Math.max(1, parseInt(document.getElementById('rangeSkip').value, 10) || 1);
+  if ([start,end,drop].some(n => Number.isNaN(n))) { log('Bad range input.'); return; }
+  if (drop % 625 !== 0 || drop < 0 || drop > 3125) { log('Drop must be 0..3125 and multiple of 625.'); return; }
+  const lo = Math.min(start,end), hi = Math.max(start,end);
+  const targets = table.filter(r => r.idx >= lo && r.idx <= hi && ((r.idx - lo) % every === 0));
+  if (!targets.length) { log('No OPPs in range.'); return; }
+  if (!confirm(`Apply -${drop} to ${targets.length} OPP(s) in [${lo}..${hi}] every ${every}?`)) return;
+  for (const row of targets) {
+    const target = row.stock - drop;
+    const r = await run(`echo ${row.idx} ${target} > ${PROC}/gpu_volt`);
+    if (r.errno !== 0) log(`FAILED OPP ${row.idx}`);
+  }
+  await refresh();
+}
+async function resetRange() {
+  const start = parseInt(document.getElementById('rangeStart').value, 10);
+  const end = parseInt(document.getElementById('rangeEnd').value, 10);
+  const every = Math.max(1, parseInt(document.getElementById('rangeSkip').value, 10) || 1);
+  const lo = Math.min(start,end), hi = Math.max(start,end);
+  const targets = table.filter(r => r.idx >= lo && r.idx <= hi && ((r.idx - lo) % every === 0));
+  if (!targets.length) { log('No OPPs in range.'); return; }
+  if (!confirm(`Reset ${targets.length} OPP(s) in [${lo}..${hi}] every ${every} to stock?`)) return;
+  for (const row of targets) { await run(`echo ${row.idx} ${row.stock} > ${PROC}/gpu_volt`); }
+  await refresh();
+}
+
+function renderCpuLut(text) {
+  const container = document.getElementById('cpuTables');
+  if (!text || text.indexOf('__NO__') !== -1) { container.innerHTML = '<div class="small">CPU LUT not available (module not loaded?).</div>'; return; }
+  const lines = text.split(/\r?\n/);
+  const groups = [];
+  let cur = null;
+  for (const line of lines) {
+    const h = line.match(/^\[(.+)\]\s+(.*)$/);
+    if (h && line.indexOf('raw=') === -1) { cur = { name: h[1], meta: h[2], rows: [] }; groups.push(cur); continue; }
+    const r = line.match(/^\s*\[(\d+)\]\s+raw=(0x[0-9a-fA-F]+)\s+freq=(\d+)\s+MHz\s+em_power=(\d+)/);
+    if (r && cur) cur.rows.push({ idx:+r[1], raw:r[2], freq:+r[3], power:+r[4] });
+  }
+  if (!groups.length) { container.innerHTML = '<div class="log">' + esc(text) + '</div>'; return; }
+  container.innerHTML = groups.map(g => {
+    const rows = g.rows.map(r => `<tr><td>[${String(r.idx).padStart(2,'0')}]</td><td>${r.freq}</td><td>${r.power}</td><td style="color:#93a4b8">${esc(r.raw)}</td></tr>`).join('');
+    return `<div style="margin-bottom:12px;"><div style="margin-bottom:6px;color:#dce8f5;font-weight:600;">${esc(g.name)}</div><div class="small" style="margin-bottom:6px;">${esc(g.meta)}</div><div class="table-wrap" style="max-height:260px;"><table><thead><tr><th>idx</th><th>freq (MHz)</th><th>em_power</th><th>raw</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+  }).join('');
+}
+async function refreshCpu() {
+  const r = await run(`cat ${PROC}/cpu_lut 2>/dev/null || echo __NO__`);
+  renderCpuLut(r.stdout);
+  log('CPU LUT refreshed.');
+}
+async function refreshLog() {
+  const r = await run(`cat ${MODDIR}/service.log 2>/dev/null || echo '(no service.log found)'`);
+  document.getElementById('serviceLog').textContent = r.stdout || '(empty)';
+  log('Service log refreshed.');
+}
+
+function setAutoRefresh(on) {
+  if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+  if (on) {
+    const ms = parseInt(document.getElementById('refreshMs').value, 10) || 2000;
+    autoTimer = setInterval(() => { refresh(); }, ms);
+    log('Auto-refresh ON (' + ms + 'ms).');
+  } else {
+    log('Auto-refresh OFF.');
+  }
+}
+
+function setupTabs() {
+  document.querySelectorAll('.tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('panel-' + btn.dataset.tab).classList.add('active');
+      if (btn.dataset.tab === 'cpu') refreshCpu();
+      if (btn.dataset.tab === 'log') refreshLog();
+    });
+  });
+}
+
+document.getElementById('btnRefresh').addEventListener('click', refresh);
+document.getElementById('btnPreset').addEventListener('click', applySafePreset);
+document.getElementById('btnReset').addEventListener('click', resetAll);
+document.getElementById('btnApplyOne').addEventListener('click', applyOne);
+document.getElementById('btnResetOne').addEventListener('click', resetOne);
+document.getElementById('btnApplyRange').addEventListener('click', applyRange);
+document.getElementById('btnResetRange').addEventListener('click', resetRange);
+document.getElementById('btnRefreshCpu').addEventListener('click', refreshCpu);
+document.getElementById('btnRefreshLog').addEventListener('click', refreshLog);
+document.getElementById('btnClearLogView').addEventListener('click', () => { document.getElementById('serviceLog').textContent = ''; });
+document.getElementById('autoRefresh').addEventListener('change', (e) => setAutoRefresh(e.target.checked));
+document.getElementById('refreshMs').addEventListener('change', () => { const cb = document.getElementById('autoRefresh'); if (cb.checked) setAutoRefresh(true); });
+
+(async function init() {
+  setupTabs();
+  const hasApi = (typeof ksu !== 'undefined' && ksu.exec);
+  document.getElementById('pillApi').textContent = hasApi ? 'api: ksu' : 'api: none';
+  document.getElementById('pillApi').className = 'pill ' + (hasApi ? 'ok' : 'bad');
+  await refresh();
+})();
+</script>
+</body>
+</html>

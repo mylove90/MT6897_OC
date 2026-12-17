@@ -1,0 +1,6 @@
+id=mt6897_gpu_uv
+name=MT6897 GPU Undervolt (X6873)
+version=v0.1
+versionCode=1
+author=mylove90
+description=Safe GPU undervolt helper for MT6897 (Infinix X6873). Loads mt6897_oc.ko and applies a conservative -1 PMIC step to selected GPU OPPs.

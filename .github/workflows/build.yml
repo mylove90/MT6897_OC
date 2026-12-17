@@ -1,0 +1,100 @@
+name: build-module
+
+# Place this file at .github/workflows/build.yml in your repo.
+# Repo layout expected:
+#   config/phone.config        <- /proc/config.gz from the phone (config.txt)
+#   symvers/Module.symvers     <- output of gen_symvers.py
+#   module/Makefile, module/*.c
+
+on:
+  workflow_dispatch:
+
+env:
+  KERNEL_URL: https://d1wd32b69guoqm.cloudfront.net/opensource/android15_kernel_common_mt6897.tar.gz
+  KERNEL_VERSION: 6.1.157
+  # Optional: URL of the MediaTek *device modules* source tarball (the tree that holds
+  # gpufreq / cpufreq_v1 / ged). Leave empty to skip; the collect step then only
+  # gathers files from the common kernel tree.
+  DEVICE_MODULES_URL: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM 17
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 17
+          # dwarves (pahole) is REQUIRED: without it Kconfig silently drops
+          # CONFIG_DEBUG_INFO_BTF_MODULES, which changes sizeof(struct module).
+          sudo apt-get install -y llvm-17 lld-17 bc flex bison libssl-dev libelf-dev dwarves
+          pahole --version
+
+      - name: Fetch kernel tree
+        run: |
+          wget --tries=3 -nv -O /tmp/kernel.tar.gz "$KERNEL_URL"
+          mkdir -p "$HOME/kernel"
+          tar xzf /tmp/kernel.tar.gz -C "$HOME/kernel"
+          rm /tmp/kernel.tar.gz
+          # top-level kernel Makefile = shallowest Makefile that defines SUBLEVEL
+          KMAKEFILE=$(find "$HOME/kernel" -maxdepth 4 -name Makefile -exec grep -l '^SUBLEVEL = ' {} + \
+            | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          KDIR=$(dirname "$KMAKEFILE")
+          echo "KDIR=$KDIR" >> "$GITHUB_ENV"
+          echo "Kernel root: $KDIR"
+          ls "$KDIR" | head -30
+          V=$(make -s -C "$KDIR" kernelversion)
+          echo "kernelversion=$V"
+          test "$V" = "$KERNEL_VERSION" || { echo "Expected $KERNEL_VERSION"; exit 1; }
+
+      - name: Prepare kernel for external modules
+        run: |
+          cd "$KDIR"
+          cp "$GITHUB_WORKSPACE/config/phone.config" .config
+          # CONFIG_UNUSED_KSYMS_WHITELIST points at a file only Google's Kleaf build
+          # generates. It only affects which symbols the kernel itself exports (we take
+          # that list from the phone via symvers), so an empty placeholder is enough.
+          WL=$(sed -n 's/^CONFIG_UNUSED_KSYMS_WHITELIST="\(.*\)"/\1/p' .config)
+          if [ -n "$WL" ]; then
+            case "$WL" in /*) touch "$WL" ;; *) touch "$KDIR/$WL" ;; esac
+          fi
+          make ARCH=arm64 LLVM=-17 olddefconfig
+          make ARCH=arm64 LLVM=-17 modules_prepare
+          touch Module.symvers
+
+      - name: Check config drift (struct module layout)
+        run: |
+          cd "$KDIR"
+          echo "=== all CONFIG_ lines changed by olddefconfig (phone.config -> .config) ==="
+          diff <(grep -E '^(CONFIG_|# CONFIG_)' "$GITHUB_WORKSPACE/config/phone.config" | sort) \
+               <(grep -E '^(CONFIG_|# CONFIG_)' .config | sort) || true
+          echo "=== options that change struct module / vermagic ==="
+          fail=0
+          for o in DEBUG_INFO_BTF DEBUG_INFO_BTF_MODULES KUNIT MODULE_UNLOAD MODULES_TREE_LOOKUP \
+                   TRACEPOINTS JUMP_LABEL BPF_EVENTS KALLSYMS KALLSYMS_ALL CFI_CLANG CONSTRUCTORS \
+                   DYNAMIC_DEBUG_CORE ANDROID_KABI_RESERVE ANDROID_VENDOR_HOOKS MODULE_SIG \
+                   MODVERSIONS MODULE_SCMVERSION KASAN LTO_NONE SHADOW_CALL_STACK PREEMPT SMP; do
+            a=$(grep -E "^(# )?CONFIG_$o([= ]|\$)" "$GITHUB_WORKSPACE/config/phone.config" || true)
+            b=$(grep -E "^(# )?CONFIG_$o([= ]|\$)" .config || true)
+            if [ "$a" != "$b" ]; then echo "MISMATCH $o: phone='$a' build='$b'"; fail=1; fi
+          done
+          test $fail = 0
+
+      - name: Build module
+        run: |
+          make -C "$KDIR" M="$GITHUB_WORKSPACE/module" ARCH=arm64 LLVM=-17 \
+            KBUILD_EXTRA_SYMBOLS="$GITHUB_WORKSPACE/symvers/Module.symvers" modules
+
+      - name: Show vermagic
+        run: |
+          strings -a "$GITHUB_WORKSPACE"/module/*.ko | grep -E '^vermagic=' || true
+          llvm-readelf-17 -SW "$GITHUB_WORKSPACE"/module/*.ko | grep this_module || true
+          # the phone's vendor modules use: SMP preempt mod_unload modversions aarch64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: modules
+          path: module/*.ko
